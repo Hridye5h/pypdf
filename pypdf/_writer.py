@@ -3422,6 +3422,12 @@ class PdfWriter(PdfDocCommon):
                 # For example a reference to an object which does not exist.
                 continue
             action = ano.get("/A", NullObject()).get_object()
+            if ano.get("/Subtype") == "/Link":
+                # Appending the same reader again needs new links, as for the pages in `_add_page`:
+                # An annotation belongs to one page only (ISO 32000-2:2020, 12.5.2), and
+                # setting the destination would redirect the links which are already there.
+                self._forget_translation(ano)
+                self._forget_translation(action)
             if (
                 ano.get("/Subtype") != "/Link"
                 or not isinstance(action, DictionaryObject)
@@ -3469,6 +3475,14 @@ class PdfWriter(PdfDocCommon):
                         ] = ArrayObject([p, *d[1:]])
                         outlist.append(self._add_object(anc))
         return outlist
+
+    def _forget_translation(self, obj: PdfObject | None) -> None:
+        """Let the next cloning of ``obj`` create a new object instead of returning the previous clone."""
+        reference = getattr(obj, "indirect_reference", None)
+        if reference is None or (self.incremental and reference.pdf == self._reader):
+            # In incremental mode, a new clone would replace the original object.
+            return
+        self._id_translated.get(id(reference.pdf), {}).pop((reference.idnum, reference.generation), None)
 
     def _clone_widget_annotation(
         self,

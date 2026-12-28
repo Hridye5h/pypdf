@@ -4775,6 +4775,80 @@ def test_append__same_form_twice_does_not_duplicate_fields():
     assert len(writer.root_object["/AcroForm"]["/Fields"]) == 1
 
 
+def _create_document_with_link(kind: str) -> BytesIO:
+    """Create 3 pages. The first page has a link to the last page, or to a website."""
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(100, 100)
+    annotation = DictionaryObject({
+        NameObject("/Type"): NameObject("/Annot"),
+        NameObject("/Subtype"): NameObject("/Link"),
+        NameObject("/Rect"): writer.pages[0].mediabox,
+    })
+    destination = ArrayObject([writer.pages[2].indirect_reference, NameObject("/Fit")])
+    if kind == "destination":
+        annotation[NameObject("/Dest")] = destination
+    elif kind == "uri":
+        annotation[NameObject("/A")] = DictionaryObject({
+            NameObject("/S"): NameObject("/URI"),
+            NameObject("/URI"): TextStringObject("https://pypdf.readthedocs.io/"),
+        })
+    else:
+        action = DictionaryObject({NameObject("/S"): NameObject("/GoTo"), NameObject("/D"): destination})
+        annotation[NameObject("/A")] = writer._add_object(action) if kind == "indirect action" else action
+    writer.add_annotation(page_number=0, annotation=annotation)
+    output = BytesIO()
+    writer.write(output)
+    return output
+
+
+def _get_link_targets(writer: PdfWriter) -> list[tuple[int, int]]:
+    """Return the page number of each link and of its target in the written file."""
+    output = BytesIO()
+    writer.write(output)
+    pages = PdfReader(output).pages
+    page_numbers = {page.indirect_reference.idnum: page.page_number for page in pages}
+    targets = []
+    for page in pages:
+        for annotation in page.get("/Annots", []):
+            link = annotation.get_object()
+            destination = link["/Dest"] if "/Dest" in link else link["/A"]["/D"]
+            targets.append((page.page_number, page_numbers[destination[0].indirect_reference.idnum]))
+    return targets
+
+
+@pytest.mark.parametrize("kind", ["destination", "action", "indirect action"])
+def test_append__same_reader_twice__links_stay_in_their_copy(kind):
+    """The links of the first copy still go to the first copy."""
+    reader = PdfReader(_create_document_with_link(kind))
+    writer = PdfWriter()
+    writer.append(reader)
+    writer.append(reader)
+    assert _get_link_targets(writer) == [(0, 2), (3, 5)]
+
+
+@pytest.mark.parametrize("kind", ["destination", "action", "indirect action"])
+def test_append__reader_which_has_been_cloned__links_stay_in_their_copy(kind):
+    """Cloning the whole document counts as the first copy."""
+    reader = PdfReader(_create_document_with_link(kind))
+    writer = PdfWriter(clone_from=reader)
+    writer.append(reader)
+    assert _get_link_targets(writer) == [(0, 2), (3, 5)]
+
+
+def test_append__same_reader_twice__pages_do_not_share_links():
+    """An annotation belongs to one page only (ISO 32000-2:2020, 12.5.2)."""
+    reader = PdfReader(_create_document_with_link("uri"))
+    writer = PdfWriter()
+    writer.append(reader)
+    writer.append(reader)
+    for page_number in (0, 3):
+        page = writer.pages[page_number]
+        link = page["/Annots"][0].get_object()
+        assert link["/A"]["/URI"] == "https://pypdf.readthedocs.io/"
+        assert link.raw_get("/P") == page.indirect_reference
+
+
 def test_append__skips_duplicate_acroform_fields():
     reader = PdfReader(RESOURCE_ROOT / "form.pdf")
     fields = reader.root_object["/AcroForm"]["/Fields"]
